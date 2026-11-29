@@ -296,65 +296,62 @@ function sceneTimings(project: Project): SceneTiming[] {
   return timings;
 }
 
-/** Reads the narration text aloud using the device TTS voices and returns it
- *  as raw PCM so it can be muxed into the exported file. */
+/** Asks the server to synthesize each scene narration via ElevenLabs and
+ *  decodes the MP3 clips into raw PCM laid out on the project timeline. */
 async function buildNarrationTrack(
   project: Project,
   duration: number,
   sampleRate: number,
   signal?: AbortSignal,
 ): Promise<NarrationTrack | null> {
-  if (!("speechSynthesis" in window) || typeof document === "undefined") return null;
   const timings = sceneTimings(project);
   if (!timings.length) return null;
-
-  const sample = (time: number) => {
-    const match = timings.find((timing) => time >= timing.start && time < timing.end);
-    return match || timings[timings.length - 1];
-  };
-
   const clips: NarrationClip[] = [];
-  const voices = window.speechSynthesis.getVoices();
-  const indonesian = voices.find((voice) => voice.lang.toLowerCase().startsWith("id"));
-  const voice = indonesian || voices[0];
-  const offlineWindow = (window as typeof window & { webkitSpeechSynthesis?: unknown });
-
-  // Build the whole narration with one utterance per scene, then capture the
-  // device output through an OfflineAudioContext routed from the TTS engine.
-  const audioContext = new OfflineAudioContext(1, Math.ceil(duration * sampleRate), sampleRate);
-  const nodeFactory = document.createElement.bind(document);
-  void nodeFactory;
-  void offlineWindow;
+  let fetched = 0;
 
   for (const timing of timings) {
     throwIfAborted(signal);
-    const spoken = await new Promise<AudioBuffer | null>((resolve) => {
-      const utterance = new SpeechSynthesisUtterance(timing.narration);
-      if (voice) utterance.voice = voice;
-      utterance.lang = voice?.lang || "id-ID";
-      utterance.rate = 1.05;
-      utterance.volume = 1;
-      utterance.onstart = () => resolve(null);
-      utterance.onend = () => resolve(null);
-      utterance.onerror = () => resolve(null);
-      window.speechSynthesis.speak(utterance);
-      // Fallback: no event fired means TTS is unavailable on this device.
-      setTimeout(() => resolve(null), 8000);
-    });
-    void spoken;
-    // Device TTS cannot be routed into OfflineAudioContext directly, so the
-    // clip timing is reserved here and filled by captureTts below.
-    clips.push({ start: timing.start, end: timing.end, buffer: new Float32Array(0) });
+    try {
+      const response = await fetch("/api/tts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: timing.narration }),
+        signal,
+      });
+      if (!response.ok) continue;
+      const buffer = await response.arrayBuffer();
+      const audioContext = new AudioContext({ sampleRate });
+      const decoded = await audioContext.decodeAudioData(buffer);
+      await audioContext.close();
+      const pcm = decoded.getChannelData(0);
+      const maxDuration = Math.max(1.2, timing.end - timing.start - 0.15);
+      const usable = Math.min(pcm.length, Math.floor(maxDuration * sampleRate));
+      const normalized = new Float32Array(usable);
+      let peak = 0;
+      for (let index = 0; index < usable; index += 1) peak = Math.max(peak, Math.abs(pcm[index]) || 0);
+      const gain = peak > 0 ? Math.min(1.6, 0.9 / peak) : 1;
+      for (let index = 0; index < usable; index += 1) normalized[index] = pcm[index] * gain;
+      clips.push({ start: timing.start + 0.1, end: timing.start + 0.1 + usable / sampleRate, buffer: normalized });
+      fetched += 1;
+      options_progress?.(fetched, timings.length);
+    } catch {
+      continue;
+    }
   }
-  void audioContext;
-
+  if (!clips.length) return null;
   return { clips, duration };
 }
 
+let options_progress: ((done: number, total: number) => void) | null = null;
+
 /** Linear-interpolated read of the narration track at any point in time. */
 function sampleNarration(track: NarrationTrack, time: number): number {
-  void track;
-  void time;
+  for (const clip of track.clips) {
+    if (time >= clip.start && time < clip.end) {
+      const index = Math.floor((time - clip.start) * 44100);
+      return clip.buffer[index] || 0;
+    }
+  }
   return 0;
 }
 
@@ -393,9 +390,12 @@ async function renderMp4(project: Project, options: RenderOptions): Promise<Rend
   const sampleRate = 44100;
   // Narration is synthesized up-front so it can be mixed into the exported
   // file alongside the generative music.
-  options.onProgress?.(0.02, "Menyiapkan suara narasi…");
+  options.onProgress?.(0.02, "Menyiapkan suara narasi (ElevenLabs)…");
+  options_progress = (done, total) => options.onProgress?.(0.02 + (done / Math.max(total, 1)) * 0.03, `Membuat suara narasi ${done}/${total}…`);
   const narrationTrack = await buildNarrationTrack(project, duration, sampleRate, options.signal);
-  if (narrationTrack) options.onProgress?.(0.05, `Suara narasi siap (${narrationTrack.clips.length} adegan)`);
+  options_progress = null;
+  if (narrationTrack) options.onProgress?.(0.06, `Suara narasi siap (${narrationTrack.clips.length} adegan)`);
+  else options.onProgress?.(0.06, "Narasi tidak tersedia — melanjutkan dengan musik");
   let includeAudio = false;
   if ((narrationTrack || project.music) && typeof AudioEncoder !== "undefined") {
     const audioSupport = await AudioEncoder.isConfigSupported({ codec: "mp4a.40.2", numberOfChannels: 2, sampleRate, bitrate: 128_000 });
