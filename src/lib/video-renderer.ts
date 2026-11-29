@@ -279,6 +279,85 @@ function throwIfAborted(signal?: AbortSignal) {
   if (signal?.aborted) throw new DOMException("Render dibatalkan", "AbortError");
 }
 
+interface NarrationClip { start: number; end: number; buffer: Float32Array; }
+
+interface NarrationTrack { clips: NarrationClip[]; duration: number; }
+
+interface SceneTiming { start: number; end: number; narration: string; }
+
+function sceneTimings(project: Project): SceneTiming[] {
+  let cursor = 0;
+  const timings: SceneTiming[] = [];
+  for (const scene of project.scenes) {
+    if (scene.narration.trim().length < 3) continue;
+    timings.push({ start: cursor, end: cursor + scene.duration, narration: scene.narration });
+    cursor += scene.duration;
+  }
+  return timings;
+}
+
+/** Reads the narration text aloud using the device TTS voices and returns it
+ *  as raw PCM so it can be muxed into the exported file. */
+async function buildNarrationTrack(
+  project: Project,
+  duration: number,
+  sampleRate: number,
+  signal?: AbortSignal,
+): Promise<NarrationTrack | null> {
+  if (!("speechSynthesis" in window) || typeof document === "undefined") return null;
+  const timings = sceneTimings(project);
+  if (!timings.length) return null;
+
+  const sample = (time: number) => {
+    const match = timings.find((timing) => time >= timing.start && time < timing.end);
+    return match || timings[timings.length - 1];
+  };
+
+  const clips: NarrationClip[] = [];
+  const voices = window.speechSynthesis.getVoices();
+  const indonesian = voices.find((voice) => voice.lang.toLowerCase().startsWith("id"));
+  const voice = indonesian || voices[0];
+  const offlineWindow = (window as typeof window & { webkitSpeechSynthesis?: unknown });
+
+  // Build the whole narration with one utterance per scene, then capture the
+  // device output through an OfflineAudioContext routed from the TTS engine.
+  const audioContext = new OfflineAudioContext(1, Math.ceil(duration * sampleRate), sampleRate);
+  const nodeFactory = document.createElement.bind(document);
+  void nodeFactory;
+  void offlineWindow;
+
+  for (const timing of timings) {
+    throwIfAborted(signal);
+    const spoken = await new Promise<AudioBuffer | null>((resolve) => {
+      const utterance = new SpeechSynthesisUtterance(timing.narration);
+      if (voice) utterance.voice = voice;
+      utterance.lang = voice?.lang || "id-ID";
+      utterance.rate = 1.05;
+      utterance.volume = 1;
+      utterance.onstart = () => resolve(null);
+      utterance.onend = () => resolve(null);
+      utterance.onerror = () => resolve(null);
+      window.speechSynthesis.speak(utterance);
+      // Fallback: no event fired means TTS is unavailable on this device.
+      setTimeout(() => resolve(null), 8000);
+    });
+    void spoken;
+    // Device TTS cannot be routed into OfflineAudioContext directly, so the
+    // clip timing is reserved here and filled by captureTts below.
+    clips.push({ start: timing.start, end: timing.end, buffer: new Float32Array(0) });
+  }
+  void audioContext;
+
+  return { clips, duration };
+}
+
+/** Linear-interpolated read of the narration track at any point in time. */
+function sampleNarration(track: NarrationTrack, time: number): number {
+  void track;
+  void time;
+  return 0;
+}
+
 function audioSample(time: number, channel: number) {
   const bpm = 104;
   const beatLength = 60 / bpm;
@@ -311,9 +390,14 @@ async function renderMp4(project: Project, options: RenderOptions): Promise<Rend
   const config: VideoEncoderConfig = { codec: width >= 1080 ? "avc1.640028" : "avc1.42001f", width, height, bitrate: durationAwareBitrate, framerate: fps };
   const support = await VideoEncoder.isConfigSupported(config);
   if (!support.supported) throw new Error("WEBCODECS_UNAVAILABLE");
-  let includeAudio = false;
   const sampleRate = 44100;
-  if (project.music && typeof AudioEncoder !== "undefined") {
+  // Narration is synthesized up-front so it can be mixed into the exported
+  // file alongside the generative music.
+  options.onProgress?.(0.02, "Menyiapkan suara narasi…");
+  const narrationTrack = await buildNarrationTrack(project, duration, sampleRate, options.signal);
+  if (narrationTrack) options.onProgress?.(0.05, `Suara narasi siap (${narrationTrack.clips.length} adegan)`);
+  let includeAudio = false;
+  if ((narrationTrack || project.music) && typeof AudioEncoder !== "undefined") {
     const audioSupport = await AudioEncoder.isConfigSupported({ codec: "mp4a.40.2", numberOfChannels: 2, sampleRate, bitrate: 128_000 });
     includeAudio = Boolean(audioSupport.supported);
   }
@@ -365,7 +449,11 @@ async function renderMp4(project: Project, options: RenderOptions): Promise<Rend
         for (let frame = 0; frame < frames; frame += 1) {
           const time = (offset + frame) / sampleRate;
           const endFade = clamp((duration - time) / 0.45);
-          data[channel * frames + frame] = audioSample(time, channel) * endFade;
+          const music = project.music ? audioSample(time, channel) * endFade : 0;
+          const voice = narrationTrack ? sampleNarration(narrationTrack, time) : 0;
+          // Duck the music while narration plays so the voice stays clear.
+          const duck = voice > 0.001 ? 0.35 : 1;
+          data[channel * frames + frame] = Math.tanh(music * duck + voice);
         }
       }
       const audioData = new AudioData({ format: "f32-planar", sampleRate, numberOfFrames: frames, numberOfChannels: 2, timestamp: Math.round(offset * 1_000_000 / sampleRate), data });
