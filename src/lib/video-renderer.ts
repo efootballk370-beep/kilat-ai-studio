@@ -72,6 +72,158 @@ function drawTextBlock(ctx: CanvasRenderingContext2D, text: string, x: number, y
   return lines.length * lineHeight;
 }
 
+function drawPresenter(ctx: CanvasRenderingContext2D, time: number, speaking: boolean, accent: string, foreground: string) {
+  // Presenter: a stylized character built purely from vector shapes so it stays
+  // license-free and renders identically at any resolution.
+  const cx = 300;
+  const baseY = 620;
+  const bob = Math.sin(time * 2.2) * (speaking ? 5 : 2.5);
+  const headTilt = Math.sin(time * 1.4) * 0.06;
+  const breath = speaking ? 1.035 : 1.012;
+
+  ctx.save();
+  ctx.translate(cx, baseY + bob);
+
+  // Soft contact shadow
+  const shadow = ctx.createRadialGradient(0, 96, 4, 0, 96, 82);
+  shadow.addColorStop(0, "rgba(0,0,0,0.42)");
+  shadow.addColorStop(1, "rgba(0,0,0,0)");
+  ctx.fillStyle = shadow;
+  ctx.beginPath();
+  ctx.ellipse(0, 96, 84, 20, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Torso with suit silhouette
+  const body = ctx.createLinearGradient(-70, -110, 70, 40);
+  body.addColorStop(0, accent);
+  body.addColorStop(1, accent);
+  ctx.fillStyle = body;
+  ctx.beginPath();
+  ctx.moveTo(-64, 44);
+  ctx.quadraticCurveTo(-72, -60, -26, -104);
+  ctx.quadraticCurveTo(0, -122, 26, -104);
+  ctx.quadraticCurveTo(72, -60, 64, 44);
+  ctx.closePath();
+  ctx.fill();
+
+  // Inner shirt panel
+  ctx.fillStyle = foreground;
+  ctx.globalAlpha = 0.16;
+  ctx.beginPath();
+  ctx.moveTo(-20, -104);
+  ctx.quadraticCurveTo(0, -112, 20, -104);
+  ctx.lineTo(14, 40);
+  ctx.lineTo(-14, 40);
+  ctx.closePath();
+  ctx.fill();
+  ctx.globalAlpha = 1;
+
+  // Neck
+  ctx.fillStyle = foreground;
+  ctx.beginPath();
+  ctx.roundRect(-15, -132, 30, 26, 10);
+  ctx.fill();
+
+  // Head
+  ctx.save();
+  ctx.rotate(headTilt);
+  const headGrad = ctx.createLinearGradient(-42, -196, 42, -118);
+  headGrad.addColorStop(0, foreground);
+  headGrad.addColorStop(1, foreground);
+  ctx.fillStyle = headGrad;
+  ctx.beginPath();
+  ctx.ellipse(0, -160, 41, 46, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Hair cap
+  ctx.fillStyle = accent;
+  ctx.beginPath();
+  ctx.ellipse(0, -178, 41, 26, 0, Math.PI, Math.PI * 2);
+  ctx.fill();
+
+  // Eyes — blink over time
+  const blink = (Math.sin(time * 1.7) > 0.94) ? 0.12 : 1;
+  ctx.fillStyle = "#0c0e0a";
+  [-15, 15].forEach((offsetX) => {
+    ctx.beginPath();
+    ctx.ellipse(offsetX, -162, 5.2, 6 * blink, 0, 0, Math.PI * 2);
+    ctx.fill();
+  });
+  // Cheek accents
+  ctx.fillStyle = accent;
+  ctx.globalAlpha = 0.28;
+  [-24, 24].forEach((offsetX) => {
+    ctx.beginPath();
+    ctx.ellipse(offsetX, -150, 7, 4, 0, 0, Math.PI * 2);
+    ctx.fill();
+  });
+  ctx.globalAlpha = 1;
+
+  // Mouth animation synced to speaking state
+  const openAmount = speaking ? (0.55 + Math.abs(Math.sin(time * 9)) * 0.45) : 0.16;
+  ctx.fillStyle = "#0c0e0a";
+  ctx.beginPath();
+  ctx.ellipse(0, -140, 12, 4 + openAmount * 8, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = foreground;
+  ctx.globalAlpha = 0.5;
+  ctx.beginPath();
+  ctx.ellipse(0, -138 + openAmount * 3, 6, 2, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.globalAlpha = 1;
+  ctx.restore();
+
+  // Hands gesture loop while speaking
+  const gesture = speaking ? Math.sin(time * 5) * 14 : Math.sin(time * 1.6) * 4;
+  [-58, 58].forEach((offsetX, side) => {
+    ctx.save();
+    ctx.translate(offsetX, -46);
+    ctx.rotate(side === 0 ? -gesture / 90 : gesture / 90);
+    ctx.fillStyle = accent;
+    ctx.beginPath();
+    ctx.roundRect(-13, 0, 26, 62, 12);
+    ctx.fill();
+    ctx.fillStyle = foreground;
+    ctx.beginPath();
+    ctx.arc(0, 4, 15, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  });
+
+  // Floating badge ring — premium accent
+  const ring = ctx.createLinearGradient(-96, -20, 96, 20);
+  ring.addColorStop(0, accent);
+  ring.addColorStop(1, "rgba(255,255,255,0.06)");
+  ctx.strokeStyle = ring;
+  ctx.lineWidth = 2;
+  ctx.globalAlpha = 0.5;
+  ctx.beginPath();
+  ctx.ellipse(0, -14, 96, 108, Math.sin(time * 0.9) * 0.05, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+
+  ctx.restore();
+}
+
+function drawSpeechWaveform(ctx: CanvasRenderingContext2D, time: number, speaking: boolean, accent: string, centerY: number) {
+  ctx.save();
+  ctx.strokeStyle = accent;
+  ctx.lineWidth = 4;
+  ctx.lineCap = "round";
+  const bars = 28;
+  for (let index = 0; index < bars; index += 1) {
+    const x = 90 + index * 20;
+    const activity = speaking ? (Math.sin(time * 11 + index * 0.7) * 0.5 + 0.5) : 0.18;
+    const height = 8 + activity * 46;
+    ctx.globalAlpha = 0.35 + activity * 0.6;
+    ctx.beginPath();
+    ctx.moveTo(x, centerY - height / 2);
+    ctx.lineTo(x, centerY + height / 2);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
 function drawVisual(ctx: CanvasRenderingContext2D, scene: Scene, index: number, time: number, progress: number, theme: typeof THEMES[keyof typeof THEMES], animate: boolean) {
   const t = animate ? time : 0.7;
   const enter = easeOut(progress / 0.22);
@@ -236,6 +388,12 @@ export function drawShortFrame(
 
   drawVisual(ctx, scene, index, localTime, progress, palette, animate);
 
+  // Presenter + speech-reactive overlay. Animated when the device TTS/voice
+  // track is active for this scene, calm otherwise.
+  const narrationSpeaking = scene.narration.trim().length > 3;
+  drawPresenter(ctx, safeTime + index * 1.7, narrationSpeaking, scene.accent, palette.foreground);
+  drawSpeechWaveform(ctx, safeTime, narrationSpeaking, scene.accent, 1000);
+
   const enter = easeOut(progress / 0.16);
   const exit = 1 - easeInOut((progress - 0.92) / 0.08);
   ctx.save();
@@ -259,6 +417,13 @@ export function drawShortFrame(
   const captionY = project.captions ? 846 : 850;
   if (project.captions) drawTextBlock(ctx, scene.caption, 58, captionY, 604, captionLength > 135 ? 48 : 58, 4);
   ctx.restore();
+
+  // Cinematic vignette for a premium, produced feel
+  const vignette = ctx.createRadialGradient(360, 620, 240, 360, 640, 860);
+  vignette.addColorStop(0, "rgba(0,0,0,0)");
+  vignette.addColorStop(1, "rgba(0,0,0,0.45)");
+  ctx.fillStyle = vignette;
+  ctx.fillRect(0, 0, 720, 1280);
 
   ctx.fillStyle = palette.secondary;
   ctx.font = "500 20px Arial, sans-serif";
